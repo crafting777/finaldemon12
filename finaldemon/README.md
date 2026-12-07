@@ -48,6 +48,23 @@ Two-sided tab sharing and remote input over a single persistent WebSocket relay:
 4. The URL changes every time the tunnel restarts, and the tunnel only lives while both
    `npm start` and `npm run tunnel` are running.
 
+## Deploy the Relay to Render
+
+1. Push this repo to GitHub (the relay, `viewer/`, `package.json`, and `package-lock.json` must all be included).
+2. In Render: **New → Web Service**, connect the repo, and use:
+   - **Runtime:** Node
+   - **Build command:** `npm install`
+   - **Start command:** `npm start`
+   - **Health check path:** `/health`
+3. Render injects `PORT`; the relay already reads it and binds to `0.0.0.0`.
+4. Open `https://<your-service>.onrender.com/?room=room42` on the friend's computer.
+5. In the extension set the relay URL to `wss://<your-service>.onrender.com` (the `https://` URL also works — the extension converts it).
+6. On the free plan the service sleeps after inactivity, so the first load can take ~30–60s to wake up. Use a long random room code, because anyone with the URL and room code can view and control the shared tab.
+7. Keep the service at **one instance**. Rooms live in memory, so multiple instances would put the host and friend on different relays.
+8. Snapshot mode streams JPEGs continuously (roughly 0.3–1 MB/s at 2 FPS), which can burn through Render's free bandwidth on long sessions. Use **Video Stream** mode for longer sessions.
+
+The included `render.yaml` reproduces this configuration as a Render Blueprint.
+
 ## Production Deployment (WSS on Port 443)
 
 1. Run `node relay/server.js` on a VPS (listening on `localhost:8080`).

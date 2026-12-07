@@ -12,6 +12,7 @@ const state = {
   windowId: null,
   viewportWidth: 0,
   viewportHeight: 0,
+  isActiveTab: false,
   ws: null,
   mode: "snapshot",
   remoteInput: true,
@@ -21,6 +22,7 @@ const state = {
   latencyMs: null,
   snapshotTimer: null,
   snapshotInFlight: false,
+  snapshotFrameCount: 0,
   heartbeatTimer: null,
   lastError: null,
 };
@@ -28,12 +30,46 @@ const state = {
 const mediaChannel = new BroadcastChannel("tab-helper-media");
 mediaChannel.onmessage = (event) => {
   if (!state.running || state.mode !== "webm") return;
+  // Stop forwarding (and effectively pause) when nobody is watching.
+  if (!state.peerConnected) return;
   if (!state.ws || state.ws.readyState !== WebSocket.OPEN) return;
   if (state.ws.bufferedAmount > 1024 * 1024) return; // drop chunk on backpressure
   if (event.data instanceof ArrayBuffer) {
-    state.ws.send(event.data);
+    state.ws.send(buildVideoFrame(event.data));
   }
 };
+
+// Wire formats for binary frames: one kind byte, then payload.
+//   1 = JPEG snapshot  -> [1][viewportW u32be][viewportH u32be][jpeg bytes]
+//   2 = WebM chunk     -> [2][chunk bytes]
+const FRAME_SNAPSHOT = 1;
+const FRAME_VIDEO = 2;
+
+function dataUrlToBytes(dataUrl) {
+  const base64 = dataUrl.slice(dataUrl.indexOf(",") + 1);
+  const bin = atob(base64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
+function buildSnapshotFrame(jpegBytes, width, height) {
+  const frame = new Uint8Array(9 + jpegBytes.length);
+  frame[0] = FRAME_SNAPSHOT;
+  const dv = new DataView(frame.buffer);
+  dv.setUint32(1, width | 0);
+  dv.setUint32(5, height | 0);
+  frame.set(jpegBytes, 9);
+  return frame.buffer;
+}
+
+function buildVideoFrame(chunk) {
+  const bytes = new Uint8Array(chunk);
+  const frame = new Uint8Array(1 + bytes.length);
+  frame[0] = FRAME_VIDEO;
+  frame.set(bytes, 1);
+  return frame.buffer;
+}
 
 function updateBadge() {
   if (!state.running) {
@@ -54,10 +90,38 @@ function updateBadge() {
   }
 }
 
+function normalizeRelayUrl(raw) {
+  let value = String(raw || "").trim();
+  if (!value) return "ws://localhost:8080";
+
+  // Accept the https URL a hosting provider gives you and turn it into wss.
+  value = value
+    .replace(/^https:\/\//i, "wss://")
+    .replace(/^http:\/\//i, "ws://");
+
+  if (!/^wss?:\/\//i.test(value)) {
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) {
+      throw new Error("Relay URL must use ws:// or wss:// (https:// is accepted)");
+    }
+    // Bare host: local targets stay plain ws, everything else is assumed TLS.
+    const isLocal = /^(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/i.test(value);
+    value = `${isLocal ? "ws" : "wss"}://${value}`;
+  }
+
+  try {
+    const parsed = new URL(value);
+    parsed.hash = "";
+    return parsed.toString().replace(/\/+$/, "");
+  } catch {
+    throw new Error("Relay URL is not a valid URL");
+  }
+}
+
 function buildWsUrl(relayUrl, room) {
-  const cleanBase = relayUrl.trim().replace(/\/+$/, "");
-  const sep = cleanBase.includes("?") ? "&" : "?";
-  return `${cleanBase}${sep}room=${encodeURIComponent(room)}&role=host`;
+  const url = new URL(normalizeRelayUrl(relayUrl));
+  url.searchParams.set("room", String(room || "").trim() || "room42");
+  url.searchParams.set("role", "host");
+  return url.toString();
 }
 
 async function ensureOffscreenDocument() {
@@ -117,6 +181,19 @@ chrome.debugger.onDetach.addListener((source) => {
 chrome.tabs.onRemoved.addListener((tabId) => {
   if (state.running && tabId === state.tabId) {
     stopSharing();
+  }
+});
+
+chrome.tabs.onActivated.addListener(({ tabId }) => {
+  if (state.running) {
+    state.isActiveTab = tabId === state.tabId;
+  }
+});
+
+chrome.windows.onFocusChanged.addListener((windowId) => {
+  if (state.running) {
+    state.isActiveTab =
+      windowId !== chrome.windows.WINDOW_ID_NONE && windowId === state.windowId;
   }
 });
 
@@ -264,30 +341,33 @@ function startSnapshotLoop(fps) {
   state.snapshotTimer = setInterval(async () => {
     if (!state.running || state.snapshotInFlight) return;
     if (!state.ws || state.ws.readyState !== WebSocket.OPEN) return;
-    if (state.ws.bufferedAmount > 512 * 1024) return;
+    if (!state.peerConnected) return; // don't encode while nobody is watching
+    if (!state.isActiveTab) return; // captureVisibleTab only captures the active tab
+    if (state.ws.bufferedAmount > 512 * 1024) return; // backpressure
 
     state.snapshotInFlight = true;
     try {
-      const tab = await chrome.tabs.get(state.tabId);
-      if (!tab.active) return; // captureVisibleTab captures the active tab in windowId
-      state.viewportWidth = tab.width || state.viewportWidth;
-      state.viewportHeight = tab.height || state.viewportHeight;
-
       const dataUrl = await chrome.tabs.captureVisibleTab(state.windowId, {
         format: "jpeg",
         quality: 65,
       });
 
-      if (state.ws?.readyState === WebSocket.OPEN) {
-        state.ws.send(
-          JSON.stringify({
-            type: "frame",
-            data: dataUrl,
-            viewportWidth: state.viewportWidth,
-            viewportHeight: state.viewportHeight,
-            ts: Date.now(),
-          })
-        );
+      // Refresh viewport dimensions occasionally (window may have been resized).
+      if (++state.snapshotFrameCount % 30 === 0) {
+        const tab = await chrome.tabs.get(state.tabId);
+        if (tab.width && tab.height) {
+          state.viewportWidth = tab.width;
+          state.viewportHeight = tab.height;
+        }
+      }
+
+      if (
+        state.ws?.readyState === WebSocket.OPEN &&
+        state.peerConnected &&
+        state.isActiveTab
+      ) {
+        const jpeg = dataUrlToBytes(dataUrl);
+        state.ws.send(buildSnapshotFrame(jpeg, state.viewportWidth, state.viewportHeight));
       }
     } catch (err) {
       // Transient errors can happen during tab navigation
@@ -311,6 +391,23 @@ async function startWebmCapture() {
   await sendViewportMeta();
 }
 
+async function startWebmCaptureSafely() {
+  try {
+    await startWebmCapture();
+  } catch (err) {
+    state.lastError = `WebM capture failed: ${err.message}`;
+    updateBadge();
+  }
+}
+
+async function pauseWebmCapture() {
+  try {
+    await chrome.runtime.sendMessage({ target: "offscreen", type: "stop-capture" });
+  } catch {
+    // offscreen document may already be closed
+  }
+}
+
 async function startSharing(overrides = {}) {
   if (state.running) {
     await stopSharing();
@@ -319,21 +416,26 @@ async function startSharing(overrides = {}) {
   const stored = await chrome.storage.local.get(DEFAULT_CONFIG);
   const config = { ...DEFAULT_CONFIG, ...stored, ...overrides };
 
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   if (!tab || tab.id === undefined) {
     throw new Error("No active tab found");
   }
+
+  // Build/validate before mutating state so a bad URL can't leave us "running".
+  const wsUrl = buildWsUrl(config.relayUrl, config.room);
 
   state.running = true;
   state.tabId = tab.id;
   state.windowId = tab.windowId;
   state.viewportWidth = tab.width || 0;
   state.viewportHeight = tab.height || 0;
+  state.isActiveTab = true;
   state.mode = config.mode === "webm" ? "webm" : "snapshot";
   state.remoteInput = Boolean(config.remoteInput);
   state.peerConnected = false;
   state.lastError = null;
   state.latencyMs = null;
+  state.snapshotFrameCount = 0;
 
   if (state.remoteInput) {
     try {
@@ -343,10 +445,18 @@ async function startSharing(overrides = {}) {
     }
   }
 
-  const wsUrl = buildWsUrl(config.relayUrl, config.room);
-  const ws = new WebSocket(wsUrl);
+  let ws;
+  try {
+    ws = new WebSocket(wsUrl);
+  } catch (err) {
+    state.running = false;
+    state.ws = null;
+    if (state.remoteInput) await detachDebugger();
+    state.tabId = null;
+    state.windowId = null;
+    throw new Error(`Could not open WebSocket: ${err.message}`);
+  }
   state.ws = ws;
-
   ws.onopen = async () => {
     state.lastError = null;
     updateBadge();
@@ -359,12 +469,8 @@ async function startSharing(overrides = {}) {
     }, 2000);
 
     if (state.mode === "webm") {
-      try {
-        await startWebmCapture();
-      } catch (err) {
-        state.lastError = `WebM capture failed: ${err.message}`;
-        updateBadge();
-      }
+      // Start WebM only once a peer is connected (see welcome/peer_status).
+      // If the friend is already waiting, welcome arrives right after open.
     } else {
       startSnapshotLoop(config.fps);
     }
@@ -376,11 +482,21 @@ async function startSharing(overrides = {}) {
       const msg = JSON.parse(event.data);
       if (msg.type === "welcome") {
         state.peerConnected = Boolean(msg.peerConnected);
+        if (state.peerConnected && state.mode === "webm") {
+          await startWebmCaptureSafely();
+        }
         updateBadge();
       } else if (msg.type === "peer_status") {
+        const wasConnected = state.peerConnected;
         state.peerConnected = Boolean(msg.connected);
         if (state.peerConnected) {
           await sendViewportMeta();
+          if (state.mode === "webm") {
+            await startWebmCaptureSafely();
+          }
+        } else if (wasConnected && state.mode === "webm") {
+          // Pause encoding while nobody is watching.
+          await pauseWebmCapture();
         }
         updateBadge();
       } else if (msg.type === "pong") {
@@ -437,6 +553,7 @@ async function stopSharing() {
   await detachDebugger();
   state.tabId = null;
   state.windowId = null;
+  state.isActiveTab = false;
   state.peerConnected = false;
   updateBadge();
   return getStatus();

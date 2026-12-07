@@ -2,13 +2,15 @@
   "manifest_version": 3,
   "name": "Tab Helper",
   "version": "1.0.0",
+  "minimum_chrome_version": "116",
   "description": "Share the active tab and accept remote mouse/keyboard input over a WebSocket relay.",
   "permissions": [
     "tabCapture",
     "debugger",
     "offscreen",
     "storage",
-    "activeTab"
+    "activeTab",
+    "clipboardWrite"
   ],
   "background": {
     "service_worker": "background.js"

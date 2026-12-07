@@ -105,3 +105,104 @@ test("relay pairs host and friend, forwards binary + JSON, and handles ping/pong
   friend.close();
   other.close();
 });
+
+test("relay replaces a stale socket for the same role", async (t) => {
+  const { server, wss } = createRelayServer();
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const baseWs = `ws://127.0.0.1:${port}`;
+
+  t.after(() => {
+    for (const client of wss.clients) client.terminate();
+    wss.close();
+    server.close();
+    server.closeAllConnections?.();
+  });
+
+  const host1 = await connectWs(`${baseWs}/?room=dup&role=host`);
+  await host1.nextMessage(); // welcome
+
+  const closed = new Promise((resolve) => host1.once("close", resolve));
+  const host2 = await connectWs(`${baseWs}/?room=dup&role=host`);
+  const welcome = JSON.parse((await host2.nextMessage()).data.toString());
+  assert.equal(welcome.role, "host");
+
+  assert.equal(await closed, 4000);
+  host2.close();
+});
+
+test("relay rejects room ids longer than 64 characters", async (t) => {
+  const { server, wss } = createRelayServer();
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+
+  t.after(() => {
+    for (const client of wss.clients) client.terminate();
+    wss.close();
+    server.close();
+    server.closeAllConnections?.();
+  });
+
+  const code = await new Promise((resolve, reject) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/?room=${"x".repeat(65)}&role=host`);
+    ws.once("close", resolve);
+    ws.once("error", reject);
+  });
+
+  assert.equal(code, 1008);
+});
+
+test("relay forwards malformed JSON-looking text verbatim", async (t) => {
+  const { server, wss } = createRelayServer();
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const baseWs = `ws://127.0.0.1:${port}`;
+
+  t.after(() => {
+    for (const client of wss.clients) client.terminate();
+    wss.close();
+    server.close();
+    server.closeAllConnections?.();
+  });
+
+  const host = await connectWs(`${baseWs}/?room=malformed&role=host`);
+  await host.nextMessage();
+  const friend = await connectWs(`${baseWs}/?room=malformed&role=friend`);
+  await friend.nextMessage();
+  await host.nextMessage(); // peer_status
+
+  friend.send("{this is not json");
+  const forwarded = await host.nextMessage();
+  assert.equal(forwarded.data.toString(), "{this is not json");
+
+  host.close();
+  friend.close();
+});
+
+test("relay forwards large snapshot frames intact", async (t) => {
+  const { server, wss } = createRelayServer();
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const baseWs = `ws://127.0.0.1:${port}`;
+
+  t.after(() => {
+    for (const client of wss.clients) client.terminate();
+    wss.close();
+    server.close();
+    server.closeAllConnections?.();
+  });
+
+  const host = await connectWs(`${baseWs}/?room=large&role=host`);
+  await host.nextMessage();
+  const friend = await connectWs(`${baseWs}/?room=large&role=friend`);
+  await friend.nextMessage();
+  await host.nextMessage(); // peer_status
+
+  const big = "x".repeat(300 * 1024);
+  host.send(JSON.stringify({ type: "frame", data: big }));
+  const received = await friend.nextMessage();
+  assert.equal(JSON.parse(received.data.toString()).data.length, big.length);
+
+  host.close();
+  friend.close();
+});

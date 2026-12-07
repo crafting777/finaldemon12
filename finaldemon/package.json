@@ -9,6 +9,9 @@
     "tunnel": "cloudflared tunnel --url http://localhost:8080 --protocol http2 --no-autoupdate",
     "test": "node --test test/relay.test.js"
   },
+  "engines": {
+    "node": ">=20"
+  },
   "dependencies": {
     "ws": "^8.18.0"
   }

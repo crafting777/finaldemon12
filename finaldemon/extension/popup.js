@@ -10,6 +10,7 @@ const roomInput = document.getElementById("room");
 const modeSelect = document.getElementById("mode");
 const remoteInputCheckbox = document.getElementById("remoteInput");
 const toggleBtn = document.getElementById("toggleBtn");
+const copyLinkBtn = document.getElementById("copyLinkBtn");
 const statusPill = document.getElementById("status-pill");
 const metaEl = document.getElementById("meta");
 const errorEl = document.getElementById("error");
@@ -88,6 +89,32 @@ toggleBtn.addEventListener("click", async () => {
     return;
   }
   renderStatus(res.status);
+});
+
+copyLinkBtn.addEventListener("click", async () => {
+  const config = await saveConfig();
+  let link;
+  try {
+    const url = new URL(
+      config.relayUrl.replace(/^ws:/i, "http:").replace(/^wss:/i, "https:")
+    );
+    url.searchParams.set("room", config.room);
+    link = url.toString();
+  } catch {
+    link = `${config.relayUrl.replace(/\/+$/, "")}/?room=${encodeURIComponent(config.room)}`;
+  }
+  try {
+    await navigator.clipboard.writeText(link);
+    copyLinkBtn.textContent = "Copied!";
+    setTimeout(() => {
+      copyLinkBtn.textContent = "Copy viewer link";
+    }, 1500);
+  } catch {
+    copyLinkBtn.textContent = "Copy failed";
+    setTimeout(() => {
+      copyLinkBtn.textContent = "Copy viewer link";
+    }, 1500);
+  }
 });
 
 setInterval(async () => {
