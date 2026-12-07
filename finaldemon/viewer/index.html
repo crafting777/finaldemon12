@@ -1,0 +1,519 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Tab Helper — Remote Viewer</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0b1120;
+        --panel: #111827;
+        --border: #1f2937;
+        --text: #e5e7eb;
+        --muted: #9ca3af;
+        --accent: #2563eb;
+        --green: #16a34a;
+        --amber: #d97706;
+        --red: #dc2626;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        display: flex;
+        flex-direction: column;
+        min-height: 100vh;
+      }
+      header {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 10px;
+        padding: 10px 16px;
+        background: var(--panel);
+        border-bottom: 1px solid var(--border);
+      }
+      header h1 {
+        font-size: 15px;
+        margin: 0 8px 0 0;
+        font-weight: 600;
+      }
+      input[type="text"] {
+        background: #0f172a;
+        border: 1px solid #334155;
+        color: var(--text);
+        border-radius: 6px;
+        padding: 6px 10px;
+        font-size: 13px;
+      }
+      #relayUrl {
+        width: 260px;
+      }
+      #room {
+        width: 110px;
+      }
+      button {
+        background: var(--accent);
+        color: white;
+        border: none;
+        border-radius: 6px;
+        padding: 7px 14px;
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      button.disconnect {
+        background: var(--red);
+      }
+      .status-group {
+        margin-left: auto;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .pill {
+        padding: 3px 10px;
+        border-radius: 999px;
+        font-size: 12px;
+        font-weight: 600;
+        background: #374151;
+        color: #d1d5db;
+      }
+      .pill.live {
+        background: #14532d;
+        color: #86efac;
+      }
+      .pill.wait {
+        background: #78350f;
+        color: #fde68a;
+      }
+      .pill.err {
+        background: #7f1d1d;
+        color: #fca5a5;
+      }
+      main {
+        flex: 1;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 16px;
+      }
+      #stage {
+        position: relative;
+        max-width: 100%;
+        max-height: calc(100vh - 96px);
+        background: #030712;
+        border: 2px solid var(--border);
+        border-radius: 8px;
+        overflow: hidden;
+        outline: none;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 320px;
+        min-height: 200px;
+      }
+      #stage:focus {
+        border-color: var(--accent);
+      }
+      #snapshotView,
+      #videoView {
+        display: none;
+        max-width: 100%;
+        max-height: calc(100vh - 100px);
+        width: auto;
+        height: auto;
+        object-fit: contain;
+        cursor: crosshair;
+        user-select: none;
+      }
+      #placeholder {
+        padding: 40px 24px;
+        text-align: center;
+        color: var(--muted);
+        font-size: 14px;
+        line-height: 1.6;
+      }
+      .ripple {
+        position: absolute;
+        width: 18px;
+        height: 18px;
+        margin-left: -9px;
+        margin-top: -9px;
+        border-radius: 50%;
+        border: 2px solid #60a5fa;
+        background: rgba(96, 165, 250, 0.25);
+        pointer-events: none;
+        animation: rippleFade 0.45s ease-out forwards;
+      }
+      @keyframes rippleFade {
+        from {
+          transform: scale(0.6);
+          opacity: 1;
+        }
+        to {
+          transform: scale(1.8);
+          opacity: 0;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>Tab Helper Viewer</h1>
+      <input id="relayUrl" type="text" placeholder="wss://your-relay.example.com" />
+      <input id="room" type="text" placeholder="room42" />
+      <button id="connectBtn">Connect</button>
+      <div class="status-group">
+        <span id="metaInfo">Click stage to focus keyboard</span>
+        <span id="statusPill" class="pill">Disconnected</span>
+      </div>
+    </header>
+
+    <main>
+      <div id="stage" tabindex="0">
+        <div id="placeholder">
+          Enter your relay URL &amp; room code and click <strong>Connect</strong>.<br />
+          Click anywhere on the shared tab to send clicks, scroll to scroll, and type while focused.
+        </div>
+        <img
+          id="snapshotView"
+          src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
+          alt="Shared tab snapshot"
+          draggable="false"
+        />
+        <video id="videoView" autoplay muted playsinline></video>
+      </div>
+    </main>
+
+    <script>
+      const params = new URLSearchParams(window.location.search);
+      const defaultRelay =
+        params.get("relay") ||
+        (window.location.protocol.startsWith("http")
+          ? `${window.location.protocol === "https:" ? "wss" : "ws"}://${window.location.host}`
+          : "ws://localhost:8080");
+
+      const relayInput = document.getElementById("relayUrl");
+      const roomInput = document.getElementById("room");
+      const connectBtn = document.getElementById("connectBtn");
+      const statusPill = document.getElementById("statusPill");
+      const metaInfo = document.getElementById("metaInfo");
+      const stage = document.getElementById("stage");
+      const placeholder = document.getElementById("placeholder");
+      const snapshotView = document.getElementById("snapshotView");
+      const videoView = document.getElementById("videoView");
+
+      relayInput.value = defaultRelay;
+      roomInput.value = params.get("room") || "room42";
+
+      let ws = null;
+      let heartbeatTimer = null;
+      let peerConnected = false;
+      let activeMode = null; // "snapshot" | "webm"
+      let hostViewport = { width: 0, height: 0 };
+
+      // MediaSource state for WebM mode
+      let mediaSource = null;
+      let sourceBuffer = null;
+      let chunkQueue = [];
+
+      function setStatus(text, kind) {
+        statusPill.textContent = text;
+        statusPill.className = `pill ${kind || ""}`.trim();
+      }
+
+      function showMode(mode) {
+        if (activeMode === mode) return;
+        activeMode = mode;
+        placeholder.style.display = "none";
+        if (mode === "snapshot") {
+          snapshotView.style.display = "block";
+          videoView.style.display = "none";
+        } else if (mode === "webm") {
+          snapshotView.style.display = "none";
+          videoView.style.display = "block";
+        }
+      }
+
+      function resetMediaSource() {
+        chunkQueue = [];
+        sourceBuffer = null;
+        if (mediaSource) {
+          if (videoView.src) {
+            URL.revokeObjectURL(videoView.src);
+          }
+          mediaSource = null;
+        }
+      }
+
+      function initMediaSource() {
+        resetMediaSource();
+        if (!("MediaSource" in window)) {
+          metaInfo.textContent = "MediaSource API not supported in this browser";
+          return;
+        }
+        mediaSource = new MediaSource();
+        videoView.src = URL.createObjectURL(mediaSource);
+        mediaSource.addEventListener("sourceopen", () => {
+          const mime = MediaSource.isTypeSupported("video/webm;codecs=vp8")
+            ? "video/webm;codecs=vp8"
+            : "video/webm";
+          try {
+            sourceBuffer = mediaSource.addSourceBuffer(mime);
+            sourceBuffer.mode = "sequence";
+            sourceBuffer.addEventListener("updateend", flushChunkQueue);
+            flushChunkQueue();
+          } catch (err) {
+            metaInfo.textContent = `SourceBuffer error: ${err.message}`;
+          }
+        });
+      }
+
+      function flushChunkQueue() {
+        if (!sourceBuffer || sourceBuffer.updating || chunkQueue.length === 0) return;
+        const next = chunkQueue.shift();
+        try {
+          sourceBuffer.appendBuffer(next);
+          if (videoView.buffered.length > 0) {
+            const end = videoView.buffered.end(videoView.buffered.length - 1);
+            if (end - videoView.currentTime > 1.5) {
+              videoView.currentTime = end - 0.2;
+            }
+          }
+        } catch (err) {
+          console.debug("appendBuffer error:", err);
+        }
+      }
+
+      function buildWsUrl() {
+        const base = relayInput.value.trim().replace(/\/+$/, "");
+        const room = roomInput.value.trim() || "room42";
+        const sep = base.includes("?") ? "&" : "?";
+        return `${base}${sep}room=${encodeURIComponent(room)}&role=friend`;
+      }
+
+      function disconnect() {
+        if (heartbeatTimer) {
+          clearInterval(heartbeatTimer);
+          heartbeatTimer = null;
+        }
+        if (ws) {
+          try {
+            ws.close();
+          } catch {
+            // ignore
+          }
+          ws = null;
+        }
+        peerConnected = false;
+        connectBtn.textContent = "Connect";
+        connectBtn.className = "";
+        setStatus("Disconnected", "");
+      }
+
+      function connect() {
+        disconnect();
+        const url = buildWsUrl();
+        setStatus("Connecting...", "wait");
+        connectBtn.textContent = "Disconnect";
+        connectBtn.className = "disconnect";
+
+        ws = new WebSocket(url);
+        ws.binaryType = "arraybuffer";
+
+        ws.onopen = () => {
+          setStatus("Waiting for Host", "wait");
+          heartbeatTimer = setInterval(() => {
+            if (ws?.readyState === WebSocket.OPEN) {
+              ws.send(JSON.stringify({ type: "ping", ts: Date.now() }));
+            }
+          }, 2000);
+        };
+
+        ws.onmessage = (event) => {
+          if (event.data instanceof ArrayBuffer) {
+            showMode("webm");
+            if (!mediaSource) {
+              initMediaSource();
+            }
+            chunkQueue.push(new Uint8Array(event.data));
+            flushChunkQueue();
+            return;
+          }
+
+          if (typeof event.data !== "string") return;
+          try {
+            const msg = JSON.parse(event.data);
+            if (msg.type === "welcome" || msg.type === "peer_status") {
+              peerConnected =
+                msg.type === "welcome" ? Boolean(msg.peerConnected) : Boolean(msg.connected);
+              setStatus(peerConnected ? "Live" : "Waiting for Host", peerConnected ? "live" : "wait");
+              if (!peerConnected && activeMode === "webm") {
+                resetMediaSource();
+              }
+            } else if (msg.type === "pong") {
+              if (typeof msg.peerConnected === "boolean") {
+                peerConnected = msg.peerConnected;
+              }
+              const rtt = typeof msg.ts === "number" ? Math.max(0, Date.now() - msg.ts) : null;
+              setStatus(
+                peerConnected ? `Live${rtt !== null ? ` (${rtt}ms)` : ""}` : "Waiting for Host",
+                peerConnected ? "live" : "wait"
+              );
+            } else if (msg.type === "meta") {
+              if (msg.viewportWidth && msg.viewportHeight) {
+                hostViewport = { width: msg.viewportWidth, height: msg.viewportHeight };
+              }
+              if (msg.mode === "webm") {
+                initMediaSource();
+                showMode("webm");
+              } else if (msg.mode === "snapshot") {
+                showMode("snapshot");
+              }
+            } else if (msg.type === "frame") {
+              showMode("snapshot");
+              if (msg.viewportWidth && msg.viewportHeight) {
+                hostViewport = { width: msg.viewportWidth, height: msg.viewportHeight };
+              }
+              snapshotView.src = msg.data;
+            }
+          } catch (err) {
+            console.debug("Viewer message parse error:", err);
+          }
+        };
+
+        ws.onerror = () => {
+          setStatus("Connection Error", "err");
+        };
+
+        ws.onclose = () => {
+          disconnect();
+        };
+      }
+
+      connectBtn.addEventListener("click", () => {
+        if (ws) {
+          disconnect();
+        } else {
+          connect();
+        }
+      });
+
+      function getTargetElement() {
+        if (activeMode === "webm") return videoView;
+        if (activeMode === "snapshot") return snapshotView;
+        return null;
+      }
+
+      function mapCoordinates(clientX, clientY) {
+        const el = getTargetElement();
+        if (!el) return null;
+        const rect = el.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return null;
+
+        const targetW =
+          hostViewport.width ||
+          (activeMode === "webm" ? videoView.videoWidth : snapshotView.naturalWidth);
+        const targetH =
+          hostViewport.height ||
+          (activeMode === "webm" ? videoView.videoHeight : snapshotView.naturalHeight);
+        if (!targetW || !targetH) return null;
+
+        const x = Math.round(((clientX - rect.left) * targetW) / rect.width);
+        const y = Math.round(((clientY - rect.top) * targetH) / rect.height);
+        return {
+          x: Math.max(0, Math.min(targetW, x)),
+          y: Math.max(0, Math.min(targetH, y)),
+        };
+      }
+
+      function spawnRipple(clientX, clientY) {
+        const stageRect = stage.getBoundingClientRect();
+        const dot = document.createElement("div");
+        dot.className = "ripple";
+        dot.style.left = `${clientX - stageRect.left}px`;
+        dot.style.top = `${clientY - stageRect.top}px`;
+        stage.appendChild(dot);
+        setTimeout(() => dot.remove(), 460);
+      }
+
+      function sendControl(payload) {
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify(payload));
+        }
+      }
+
+      stage.addEventListener("click", (e) => {
+        stage.focus();
+        const coords = mapCoordinates(e.clientX, e.clientY);
+        if (!coords) return;
+        spawnRipple(e.clientX, e.clientY);
+        sendControl({
+          type: "click",
+          x: coords.x,
+          y: coords.y,
+          button: "left",
+          clickCount: e.detail || 1,
+          shiftKey: e.shiftKey,
+          ctrlKey: e.ctrlKey,
+          altKey: e.altKey,
+          metaKey: e.metaKey,
+        });
+      });
+
+      stage.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        stage.focus();
+        const coords = mapCoordinates(e.clientX, e.clientY);
+        if (!coords) return;
+        spawnRipple(e.clientX, e.clientY);
+        sendControl({
+          type: "click",
+          x: coords.x,
+          y: coords.y,
+          button: "right",
+          clickCount: 1,
+        });
+      });
+
+      stage.addEventListener(
+        "wheel",
+        (e) => {
+          const coords = mapCoordinates(e.clientX, e.clientY);
+          if (!coords) return;
+          e.preventDefault();
+          sendControl({
+            type: "wheel",
+            x: coords.x,
+            y: coords.y,
+            deltaX: Math.round(e.deltaX),
+            deltaY: Math.round(e.deltaY),
+          });
+        },
+        { passive: false }
+      );
+
+      stage.addEventListener("keydown", (e) => {
+        if (e.key === "F5" || e.key === "F12") return;
+        e.preventDefault();
+        sendControl({
+          type: "key",
+          key: e.key,
+          code: e.code,
+          shiftKey: e.shiftKey,
+          ctrlKey: e.ctrlKey,
+          altKey: e.altKey,
+          metaKey: e.metaKey,
+        });
+      });
+    </script>
+  </body>
+</html>

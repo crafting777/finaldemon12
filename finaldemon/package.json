@@ -1,0 +1,15 @@
+{
+  "name": "tab-helper-relay",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "WebSocket relay, Chrome extension (Side A), and remote viewer (Side B) for tab sharing and remote input.",
+  "scripts": {
+    "start": "node relay/server.js",
+    "tunnel": "cloudflared tunnel --url http://localhost:8080 --protocol http2 --no-autoupdate",
+    "test": "node --test test/relay.test.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

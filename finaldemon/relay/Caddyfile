@@ -1,0 +1,4 @@
+# Replace with your domain pointing to your VPS
+your-relay.example.com {
+    reverse_proxy localhost:8080
+}

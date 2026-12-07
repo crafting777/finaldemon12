@@ -1,0 +1,20 @@
+{
+  "manifest_version": 3,
+  "name": "Tab Helper",
+  "version": "1.0.0",
+  "description": "Share the active tab and accept remote mouse/keyboard input over a WebSocket relay.",
+  "permissions": [
+    "tabCapture",
+    "debugger",
+    "offscreen",
+    "storage",
+    "activeTab"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Tab Helper"
+  }
+}
